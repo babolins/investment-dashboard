@@ -159,6 +159,8 @@ class ConfigSummary(BaseModel):
     categories: list[CategorySummary]  # display order (parents and leaves)
     assignments: dict[str, dict[str, float]]  # symbol -> {category: weight 0-1}
     exclusions: list[str]
+    # Mappings of excluded symbols: the exclusion wins, but they still block deleting the category.
+    ignored_assignments: dict[str, dict[str, float]]
 
 
 # Name and buy_symbol format rules live in AllocationConfig (one source of truth); a
@@ -176,12 +178,16 @@ class CategoryCreate(BaseModel):
 class CategoryUpdate(BaseModel):
     """Partial update: omitted fields stay; ``target: null`` clears the default target,
     ``buy_symbol: null`` clears the buy symbol and ``parent: null`` moves the category to
-    the top level (``name: null`` is "omitted")."""
+    the top level (``name: null`` is "omitted").  ``securities`` replaces the category's
+    symbols (see ``ConfigStore.update_category``)."""
 
     name: str | None = None
     buy_symbol: str | None = None
     target: _Target = None
     parent: str | None = None
+    # Complete set of symbols in this category (symbol -> its share in this category);
+    # omitted/null = leave assignments alone.
+    securities: dict[str, Annotated[float, Field(gt=0, le=1, allow_inf_nan=False)]] | None = None
 
 
 class AssignmentUpdate(BaseModel):

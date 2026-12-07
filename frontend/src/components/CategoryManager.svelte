@@ -20,8 +20,15 @@
   const tree = $derived(buildTree(config));
   // The cap is on leaves, which adding or moving can change either way, so the server enforces it.
   const atLeafCap = $derived(leafNames(config).length >= MAX_LEAVES);
-  // Categories holding securities are leaves for good: nothing can be put inside them.
-  const held = $derived(new Set(Object.values(config.assignments).flatMap((w) => Object.keys(w))));
+  // Categories holding securities are leaves for good: nothing can be put inside them. Ignored
+  // mappings (of excluded symbols) count too, as the server enforces.
+  const held = $derived(
+    new Set(
+      [...Object.values(config.assignments), ...Object.values(config.ignored_assignments)].flatMap(
+        (w) => Object.keys(w),
+      ),
+    ),
+  );
   const containers = $derived(config.categories.map((c) => c.name).filter((n) => !held.has(n)));
 
   let dragged = $state<string | null>(null);

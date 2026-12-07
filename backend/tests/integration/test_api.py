@@ -51,7 +51,7 @@ def test_config_summary(client: TestClient):
     response = client.get("/api/config")
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"categories", "assignments", "exclusions"}
+    assert set(body) == {"categories", "assignments", "exclusions", "ignored_assignments"}
     assert body["categories"] == [
         {
             "name": "US Stocks",
@@ -115,7 +115,12 @@ def test_legacy_v1_config_is_persisted_as_v2_on_first_write(tmp_path: Path):
 def test_empty_config_is_served(client: TestClient, config_path: Path, csv_bytes: bytes):
     config_path.write_text('version: "2"\ncategories: {}\n')
     body = client.get("/api/config").json()
-    assert body == {"categories": [], "assignments": {}, "exclusions": []}
+    assert body == {
+        "categories": [],
+        "assignments": {},
+        "exclusions": [],
+        "ignored_assignments": {},
+    }
     allocation = upload(client, csv_bytes).json()["allocation"]
     assert allocation["categories"] == []
     assert allocation["unassigned_value"] == pytest.approx(24000)
@@ -248,6 +253,46 @@ def test_delete_category_in_use_conflicts_and_lists_symbols(client: TestClient):
     assert "VXUS" in detail
     assert "VT" in detail
     assert "International" in names(client.get("/api/config").json())
+
+
+def test_patch_securities_empties_category_so_it_can_be_deleted(
+    client: TestClient, store: ConfigStore
+):
+    assert client.delete("/api/categories/Bonds").status_code == 409
+    response = client.patch("/api/categories/Bonds", json={"securities": {}})
+    assert response.status_code == 200
+    assert "BND" not in store.load().direct_mappings
+    assert client.delete("/api/categories/Bonds").status_code == 200
+    assert "Bonds" not in store.load().categories
+
+
+def test_patch_securities_splits_and_removes(client: TestClient, store: ConfigStore):
+    response = client.patch(
+        "/api/categories/International", json={"securities": {"vxus": 1, "VTI": 0.5}}
+    )
+    assert response.status_code == 200
+    config = store.load()
+    assert config.direct_mappings["VXUS"] == "International"
+    assert config.fractional_mappings["VTI"] == pytest.approx(
+        {"International": 0.5, "US Stocks": 0.5}
+    )
+    assert config.direct_mappings["VT"] == "US Stocks"  # dropped from International
+
+
+@pytest.mark.parametrize("share", [0, -0.5, 1.5])
+def test_patch_securities_invalid_share_is_422(client: TestClient, share: float):
+    response = client.patch("/api/categories/Bonds", json={"securities": {"BND": share}})
+    assert response.status_code == 422
+
+
+def test_patch_securities_partial_share_without_others_is_422(
+    client: TestClient, store: ConfigStore
+):
+    before = store.load()
+    response = client.patch("/api/categories/Bonds", json={"securities": {"BND": 0.5}})
+    assert response.status_code == 422
+    assert "only in 'Bonds'" in response.json()["detail"]
+    assert store.load() == before
 
 
 def test_delete_unknown_category_is_404(client: TestClient):
@@ -693,3 +738,24 @@ def test_assign_then_reallocate_then_rebalance_round_trip(
     deleted = client.delete("/api/categories/International")
     assert deleted.status_code == 200
     assert names(deleted.json()) == ["US Stocks", "Bonds"]
+
+
+def test_config_reports_mappings_of_excluded_symbols_and_they_can_be_removed(
+    client: TestClient, config_path: Path
+):
+    text = config_path.read_text()
+    config_path.write_text(
+        text.replace("direct_mappings:\n", "direct_mappings:\n  SPAXX: Bonds\n", 1)
+    )
+    body = client.get("/api/config").json()
+    assert "SPAXX" not in body["assignments"]
+    assert body["ignored_assignments"] == {"SPAXX": {"Bonds": 1.0}}
+    held = [s for s, w in body["assignments"].items() if "Bonds" in w]
+
+    assert client.delete("/api/categories/Bonds").status_code == 409
+    response = client.patch("/api/categories/Bonds", json={"securities": {}})
+    assert response.status_code == 200
+    assert response.json()["ignored_assignments"] == {}
+    assert "SPAXX" in response.json()["exclusions"]
+    assert all(s not in response.json()["assignments"] for s in held)
+    assert client.delete("/api/categories/Bonds").status_code == 200

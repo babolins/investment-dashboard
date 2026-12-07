@@ -3,6 +3,7 @@ import type {
   AllocationBreakdown,
   AssignmentUpdate,
   CategoryInput,
+  CategoryPatch,
   ConfigSummary,
   PortfolioSnapshot,
   RebalanceRequest,
@@ -72,10 +73,7 @@ export function createCategory(input: CategoryInput): Promise<ConfigSummary> {
   return request("POST", "/api/categories", input);
 }
 
-export function updateCategory(
-  name: string,
-  patch: Partial<CategoryInput>,
-): Promise<ConfigSummary> {
+export function updateCategory(name: string, patch: CategoryPatch): Promise<ConfigSummary> {
   return request("PATCH", `/api/categories/${encodeURIComponent(name)}`, patch);
 }
 
