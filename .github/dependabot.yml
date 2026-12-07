@@ -15,6 +15,11 @@ updates:
     directory: /frontend
     schedule:
       interval: monthly
+    ignore:
+      # TS 7 (native compiler) isn't supported yet by svelte-check or
+      # typescript-eslint. Remove once both accept typescript ^7.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       # One PR for the whole dev toolchain rather than one per package.
       frontend-tooling:
