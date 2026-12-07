@@ -26,6 +26,7 @@ const cfg = (categories: Category[]): ConfigSummary => ({
   categories,
   assignments: {},
   exclusions: [],
+  ignored_assignments: {},
 });
 
 /** Names of a tree as nested arrays: leaf -> "name", parent -> [name, ...children]. */

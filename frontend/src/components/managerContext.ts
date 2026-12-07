@@ -27,7 +27,13 @@ export interface ManagerContext {
   save(name: string, patch: Patch): Promise<void>;
 }
 
-export type Patch = { name?: string; buy_symbol?: string | null; target?: number | null };
+export type Patch = {
+  name?: string;
+  buy_symbol?: string | null;
+  target?: number | null;
+  /** SYMBOL -> this category's share (0-1); the complete desired set. */
+  securities?: Record<string, number>;
+};
 
 const KEY = Symbol("category-manager");
 

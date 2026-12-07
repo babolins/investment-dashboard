@@ -4,8 +4,10 @@ import {
   assignmentOf,
   colorsByCategory,
   evenSplit,
+  securitiesOf,
   symbolsByCategory,
   toWeights,
+  withShare,
 } from "./categories";
 import { colors, config, nestedConfig } from "../test/fixtures";
 import type { ConfigSummary } from "../types";
@@ -34,6 +36,7 @@ describe("colorsByCategory", () => {
       ],
       assignments: {},
       exclusions: [],
+      ignored_assignments: {},
     };
     const map = colorsByCategory(c);
     expect(Object.hasOwn(map, "__proto__")).toBe(true);
@@ -175,5 +178,37 @@ describe("toWeights", () => {
 
   it("returns all zeros when the total is not finite", () => {
     expect(toWeights({ a: Infinity, b: 1 })).toEqual({ a: 0, b: 0 });
+  });
+});
+
+describe("securitiesOf", () => {
+  it("maps symbols assigned to the category to its weight", () => {
+    expect(securitiesOf(config, "US Stocks")).toEqual({ VTI: 1, ITOT: 1, FZROX: 0.7 });
+    expect(securitiesOf(config, "Bonds")).toEqual({ BND: 1 });
+  });
+
+  it("is empty for an empty category, an unknown one or no config", () => {
+    expect(securitiesOf(config, "Nope")).toEqual({});
+    expect(securitiesOf(null, "Bonds")).toEqual({});
+  });
+
+  it("reads the ignored mappings of excluded symbols when asked", () => {
+    const c: ConfigSummary = { ...config, ignored_assignments: { HAND: { Bonds: 0.5, X: 0.5 } } };
+    expect(securitiesOf(c, "Bonds", "ignored_assignments")).toEqual({ HAND: 0.5 });
+    expect(securitiesOf(c, "Bonds")).toEqual({ BND: 1 });
+  });
+});
+
+describe("withShare", () => {
+  it("scales the others proportionally to fill the rest", () => {
+    const result = withShare({ A: 0.6, B: 0.2 }, "C", 0.2);
+    expect(result.C).toBe(0.2);
+    expect(result.A).toBeCloseTo(0.6);
+    expect(result.B).toBeCloseTo(0.2);
+  });
+
+  it("gives the category everything at 100% or with no others", () => {
+    expect(withShare({ A: 1 }, "C", 1)).toEqual({ C: 1 });
+    expect(withShare({}, "C", 1)).toEqual({ C: 1 });
   });
 });

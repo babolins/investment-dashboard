@@ -78,3 +78,37 @@ export function toWeights(percents: Record<string, number>): Record<string, numb
     Object.entries(percents).map(([name, v]) => [name, valid ? v / total : 0]),
   );
 }
+
+/**
+ * SYMBOL -> this category's weight (0-1) for every symbol assigned to it; pass
+ * "ignored_assignments" for the mappings of excluded symbols instead.
+ */
+export function securitiesOf(
+  config: ConfigSummary | null,
+  category: string,
+  source: "assignments" | "ignored_assignments" = "assignments",
+): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(config?.[source] ?? {}).flatMap(([symbol, weights]) =>
+      Object.hasOwn(weights, category) ? [[symbol, weights[category]]] : [],
+    ),
+  );
+}
+
+/**
+ * A symbol's full weights if `category` takes `share` (0-1): the others keep their proportions
+ * and fill the remaining 1 - share. A share of 1 or more leaves the category alone with it.
+ */
+export function withShare(
+  others: Record<string, number>,
+  category: string,
+  share: number,
+): Record<string, number> {
+  const total = Object.values(others).reduce((sum, w) => sum + w, 0);
+  if (share >= 1 || !(total > 0)) return { [category]: share >= 1 || total <= 0 ? 1 : share };
+  const scale = (1 - share) / total;
+  return {
+    [category]: share,
+    ...Object.fromEntries(Object.entries(others).map(([name, w]) => [name, w * scale])),
+  };
+}

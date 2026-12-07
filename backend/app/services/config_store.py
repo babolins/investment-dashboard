@@ -364,9 +364,14 @@ class ConfigStore:
         buy_symbol: str | None | _Unset = UNSET,
         target: float | None | _Unset = UNSET,
         parent: str | None | _Unset = UNSET,
+        securities: dict[str, float] | None = None,
     ) -> AllocationConfig:
         """Patch a category (``None`` clears ``buy_symbol``/``parent``/``target``); a rename
-        cascades to children and mappings."""
+        cascades to children and mappings.
+
+        ``securities`` (symbol -> this category's share, 0 < share <= 1) is the complete set of
+        symbols the category should hold; ``None`` leaves assignments alone.  It is applied
+        before the rename, in the same write.  See ``_apply_securities``."""
         symbol = buy_symbol.strip().upper() if isinstance(buy_symbol, str) else buy_symbol
 
         def edit(doc: CommentedMap) -> None:
@@ -380,6 +385,8 @@ class ConfigStore:
                         f"Cannot move category '{name}' into itself or one of its descendants"
                     )
                 _require_no_securities(doc, parent)
+            if securities is not None:
+                _apply_securities(doc, name, securities)
 
             def apply(categories: CommentedMap) -> None:
                 category = _category_node(categories, name)
@@ -457,32 +464,111 @@ class ConfigStore:
             if picked and min(picked.values()) <= 0:
                 raise ConfigError("Assignment weights must be greater than 0")
 
-            # Target section and (for a split) the new value; None means "nowhere".
-            if excluded:
-                target_section = "exclusions"
-            elif len(picked) == 1:
-                target_section = "direct_mappings"
-            elif picked:
-                target_section = "fractional_mappings"
-            else:
-                target_section = None
-
-            for section in ("direct_mappings", "fractional_mappings", "exclusions"):
-                if section != target_section:
-                    _remove_symbol(doc, section, sym)
-            if target_section == "exclusions":
-                self._add_exclusion(doc, sym)
-            elif target_section == "direct_mappings":
-                _put(doc, "direct_mappings", sym, next(iter(picked)))
-            elif target_section == "fractional_mappings":
-                _put(doc, "fractional_mappings", sym, _to_commented(_normalise(picked)))
+            _place_symbol(doc, sym, picked, excluded)
 
         return self._mutate(edit)
 
-    @staticmethod
-    def _add_exclusion(doc: CommentedMap, sym: str) -> None:
+
+def _add_exclusion(doc: CommentedMap, sym: str) -> None:
+    if not any(str(x).upper() == sym for x in doc["exclusions"]):
+        _edit_section(doc, "exclusions", lambda s: s.append(sym))
+
+
+def _place_symbol(
+    doc: CommentedMap, sym: str, weights: dict[str, float], excluded: bool = False
+) -> None:
+    """Put ``sym`` in exactly one place: exclusions, a direct mapping (one category), a split
+    (several, normalised to sum 1) or nowhere (no weights)."""
+    if excluded:
+        _write_mapping(doc, sym, {})
+        _add_exclusion(doc, sym)
+    else:
+        _remove_symbol(doc, "exclusions", sym)
+        _write_mapping(doc, sym, weights)
+
+
+def _write_mapping(doc: CommentedMap, sym: str, weights: dict[str, float]) -> None:
+    """Set the mapping of ``sym`` (direct, split or none); exclusions are left alone."""
+    section = "direct_mappings" if len(weights) == 1 else "fractional_mappings" if weights else None
+    for other in ("direct_mappings", "fractional_mappings"):
+        if other != section:
+            _remove_symbol(doc, other, sym)
+    if section == "direct_mappings":
+        _put(doc, section, sym, next(iter(weights)))
+    elif section == "fractional_mappings":
+        _put(doc, section, sym, _to_commented(_normalise(weights)))
+
+
+def _current_weights(doc: CommentedMap, sym: str) -> dict[str, float]:
+    """The category weights of ``sym`` now (direct = {cat: 1}; unassigned/excluded = {})."""
+    if (key := _find_key(doc["direct_mappings"], sym)) is not None:
+        return {str(doc["direct_mappings"][key]): 1.0}
+    if (key := _find_key(doc["fractional_mappings"], sym)) is not None:
+        return {str(c): float(w) for c, w in doc["fractional_mappings"][key].items()}
+    return {}
+
+
+def _same_weights(a: dict[str, float], b: dict[str, float]) -> bool:
+    return a.keys() == b.keys() and all(abs(a[k] - b[k]) <= 1e-9 for k in a)
+
+
+def _apply_securities(doc: CommentedMap, name: str, securities: dict[str, float]) -> None:
+    """Make ``securities`` (symbol -> share of that symbol) the complete set held by ``name``.
+
+    Symbols dropped from the set lose this category (the rest of their weights are
+    renormalised); symbols with share 1 become direct mappings; a smaller share splits the
+    symbol, scaling its other weights proportionally.  Symbols whose weights do not change
+    are not rewritten, so their YAML position and comments survive.
+    """
+    wanted: dict[str, float] = {}
+    for raw, share in securities.items():
+        sym = raw.strip().upper()
+        if not sym:
+            raise ConfigError("Security symbols must not be empty")
+        if sym in wanted:
+            raise ConfigError(f"Duplicate symbol '{sym}'")
+        if not 0 < share <= 1 or share != share:
+            raise ConfigError(f"Share for '{sym}' must be greater than 0 and at most 100%")
+        wanted[sym] = share
+    if wanted and any(
+        isinstance(n, CommentedMap) and n.get("parent") == name for n in doc["categories"].values()
+    ):
+        raise ConflictError(
+            f"Category '{name}' has sub-categories; securities go in categories without "
+            "sub-categories"
+        )
+
+    updates: dict[str, dict[str, float]] = {}
+    for held in _securities_of(doc, name):
+        sym = held.upper()  # hand-edited files may use lower case
+        if sym not in wanted:
+            others = {c: w for c, w in _current_weights(doc, sym).items() if c != name}
+            updates[sym] = others
+    for sym, share in wanted.items():
+        others = {c: w for c, w in _current_weights(doc, sym).items() if c != name}
+        if share >= 1 - 1e-9:
+            updates[sym] = {name: 1.0}
+        elif others:
+            rest = sum(others.values())
+            updates[sym] = {name: share} | {c: (1 - share) * w / rest for c, w in others.items()}
+        else:
+            raise ConfigError(f"'{sym}' is only in '{name}'; its share must be 100%")
+
+    for sym, weights in updates.items():
+        unchanged = _same_weights(weights, _normalise_or_empty(_current_weights(doc, sym)))
         if not any(str(x).upper() == sym for x in doc["exclusions"]):
-            _edit_section(doc, "exclusions", lambda s: s.append(sym))
+            if not unchanged:
+                _place_symbol(doc, sym, weights)
+        elif sym not in wanted:
+            # A hand-edited file can map an excluded symbol (the exclusion wins).  Dropping it
+            # here removes only this category from that ignored mapping; it stays excluded.
+            _write_mapping(doc, sym, weights)
+        elif not (unchanged and name in _current_weights(doc, sym)):
+            _place_symbol(doc, sym, weights)  # newly added (or re-shared): no longer excluded
+
+
+def _normalise_or_empty(weights: dict[str, float]) -> dict[str, float]:
+    return _normalise(weights) if weights else {}
 
 
 def _reparent_children(container: CommentedMap, old: str, new: str | None) -> None:

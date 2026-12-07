@@ -42,6 +42,7 @@ const nested: ConfigSummary = {
   ],
   assignments: { BND: { Bonds: 1 } },
   exclusions: [],
+  ignored_assignments: {},
 };
 
 function setup(cfg: ConfigSummary = config) {
@@ -483,5 +484,233 @@ describe("CategoryManager delete", () => {
     expect(await within(rowItem("Bonds")).findByRole("alert")).toHaveTextContent(message);
     expect(onChange).not.toHaveBeenCalled();
     expect(row("Bonds")).toBeInTheDocument();
+  });
+});
+
+describe("CategoryManager edit securities", () => {
+  // US Stocks: VTI direct, FZROX split 70/30 with International, GHOST direct but not in any
+  // portfolio. International also holds VXUS. Parent holds nothing directly.
+  const secConfig: ConfigSummary = {
+    categories: [
+      cat("Stocks", null, 80),
+      cat("US Stocks", "Stocks", 60, "VTI"),
+      cat("International", "Stocks", 40, "VXUS"),
+      cat("Bonds", null, 20, "BND"),
+      cat("Spare", null, null),
+    ],
+    assignments: {
+      VTI: { "US Stocks": 1 },
+      GHOST: { "US Stocks": 1 },
+      FZROX: { "US Stocks": 0.7, International: 0.3 },
+      VXUS: { International: 1 },
+      BND: { Bonds: 1 },
+    },
+    exclusions: ["SPAXX"],
+    ignored_assignments: {},
+  };
+
+  async function edit(name: string, cfg: ConfigSummary = secConfig) {
+    const ctx = setup(cfg);
+    await ctx.user.click(screen.getByRole("button", { name: `Edit ${name}` }));
+    return ctx;
+  }
+  const save = (user: User) => user.click(screen.getByRole("button", { name: "Save" }));
+  const share = (symbol: string) => screen.getByLabelText(`Share of ${symbol} in US Stocks`);
+  const addInput = () => screen.getByLabelText("New security for US Stocks");
+  const addButton = () => screen.getByRole("button", { name: "Add security to US Stocks" });
+  const symbolsShown = () =>
+    within(screen.getByRole("group", { name: "Securities in US Stocks" }))
+      .getAllByRole("listitem")
+      .map((li) => li.querySelector(".sym")?.textContent);
+
+  it("lists direct and split symbols sorted, including ones outside any portfolio", async () => {
+    await edit("US Stocks");
+    expect(symbolsShown()).toEqual(["FZROX", "GHOST", "VTI"]);
+    expect(share("FZROX")).toHaveValue(70);
+    expect(screen.getByText("Rest: International 30%")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Share of VTI in US Stocks")).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove GHOST from US Stocks" })).toBeInTheDocument();
+  });
+
+  // HAND is excluded but (by hand-editing) still mapped onto Spare and, 50/50, onto Bonds.
+  const withIgnored: ConfigSummary = {
+    ...secConfig,
+    exclusions: ["SPAXX", "HAND", "HALF"],
+    ignored_assignments: { HAND: { Spare: 1 }, HALF: { Spare: 0.5, Bonds: 0.5 } },
+  };
+
+  it("lists ignored mappings of excluded symbols so the category can be emptied", async () => {
+    const { user } = await edit("Spare", withIgnored);
+    const group = screen.getByRole("group", { name: "Securities in Spare" });
+    expect(within(group).queryByText("No securities assigned.")).toBeNull();
+    expect(within(group).getAllByText(/mapping has no effect/)).toHaveLength(2);
+    expect(screen.queryByLabelText("Share of HALF in Spare")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Remove HAND from Spare" }));
+    await user.click(screen.getByRole("button", { name: "Remove HALF from Spare" }));
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("Spare", { securities: {} });
+  });
+
+  it("sends ignored mappings back unchanged when other securities change", async () => {
+    const { user } = await edit("Spare", withIgnored);
+    await user.type(screen.getByLabelText("New security for Spare"), "NEW{Enter}");
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("Spare", {
+      securities: { HAND: 1, HALF: 0.5, NEW: 1 },
+    });
+  });
+
+  it("restores an ignored mapping that is removed then re-added", async () => {
+    const { user } = await edit("Spare", withIgnored);
+    await user.click(screen.getByRole("button", { name: "Remove HAND from Spare" }));
+    await user.type(screen.getByLabelText("New security for Spare"), "HAND{Enter}");
+    expect(screen.queryByText("Currently excluded; saving includes it.")).toBeNull();
+    await save(user);
+    expect(updateCategory).not.toHaveBeenCalled();
+  });
+
+  it("does not offer a leaf holding only ignored mappings as a move target", () => {
+    setup(withIgnored);
+    expect(optionNames(moveSelect("Bonds"))).not.toContain("Spare");
+  });
+
+  it("has no securities section for a parent", async () => {
+    await edit("Stocks");
+    expect(screen.queryByRole("group", { name: /Securities in/ })).toBeNull();
+  });
+
+  it("removes a symbol on save, then the emptied category can be deleted", async () => {
+    const { user } = await edit("Bonds");
+    await user.click(screen.getByRole("button", { name: "Remove BND from Bonds" }));
+    expect(screen.getByText("No securities assigned.")).toBeInTheDocument();
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("Bonds", { securities: {} });
+  });
+
+  it("sends the securities without a removed symbol", async () => {
+    const { user } = await edit("US Stocks");
+    await user.click(screen.getByRole("button", { name: "Remove GHOST from US Stocks" }));
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("US Stocks", {
+      securities: { FZROX: 0.7, VTI: 1 },
+    });
+  });
+
+  it("allows deleting a category once the config no longer assigns it anything", () => {
+    setup({ ...secConfig, assignments: { VXUS: { International: 1 } } });
+    expect(screen.getByRole("button", { name: "Delete US Stocks" })).toBeEnabled();
+  });
+
+  it("sends a changed split share as a fraction and previews the rest", async () => {
+    const { user } = await edit("US Stocks");
+    await user.clear(share("FZROX"));
+    await user.type(share("FZROX"), "25");
+    expect(screen.getByText("Rest: International 75%")).toBeInTheDocument();
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("US Stocks", {
+      securities: { FZROX: 0.25, GHOST: 1, VTI: 1 },
+    });
+  });
+
+  it("previews removal from the others at 100%", async () => {
+    const { user } = await edit("US Stocks");
+    await user.clear(share("FZROX"));
+    await user.type(share("FZROX"), "100");
+    expect(screen.getByText("Removes from International")).toBeInTheDocument();
+  });
+
+  it("adds an unassigned symbol at 100%, uppercased", async () => {
+    const { user } = await edit("Spare");
+    await user.type(screen.getByLabelText("New security for Spare"), " newco ");
+    await user.click(screen.getByRole("button", { name: "Add security to Spare" }));
+    expect(screen.getByText("NEWCO")).toBeInTheDocument();
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("Spare", { securities: { NEWCO: 1 } });
+  });
+
+  it("adds a symbol held elsewhere with an even split; Enter adds without submitting", async () => {
+    const { user } = await edit("US Stocks");
+    await user.type(addInput(), "vxus{Enter}");
+    expect(updateCategory).not.toHaveBeenCalled();
+    expect(share("VXUS")).toHaveValue(50);
+    expect(screen.getByText("Rest: International 50%")).toBeInTheDocument();
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("US Stocks", {
+      securities: { FZROX: 0.7, GHOST: 1, VTI: 1, VXUS: 0.5 },
+    });
+  });
+
+  it("notes an excluded symbol and offers known symbols in a datalist", async () => {
+    const { user } = await edit("US Stocks");
+    const options = () =>
+      Array.from(document.querySelectorAll("datalist option")).map((o) => o.getAttribute("value"));
+    expect(options()).toContain("SPAXX");
+    expect(options()).not.toContain("VTI");
+    await user.type(addInput(), "SPAXX{Enter}");
+    expect(screen.getByText("Currently excluded; saving includes it.")).toBeInTheDocument();
+    expect(options()).not.toContain("SPAXX");
+  });
+
+  it("uses an even split when a removed symbol is re-added", async () => {
+    const { user } = await edit("US Stocks");
+    await user.click(screen.getByRole("button", { name: "Remove FZROX from US Stocks" }));
+    await user.type(addInput(), "FZROX{Enter}");
+    expect(share("FZROX")).toHaveValue(50);
+  });
+
+  it.each([["0"], ["101"], [""]])("rejects a share of %j without calling the API", async (v) => {
+    const { user } = await edit("US Stocks");
+    await user.clear(share("FZROX"));
+    if (v) await user.type(share("FZROX"), v);
+    await save(user);
+    expect(await within(rowItem("US Stocks")).findByRole("alert")).toHaveTextContent(
+      /Share of FZROX/,
+    );
+    expect(updateCategory).not.toHaveBeenCalled();
+  });
+
+  it("rejects duplicate and malformed symbols on add", async () => {
+    const { user } = await edit("US Stocks");
+    await user.type(addInput(), "vti");
+    await user.click(addButton());
+    expect(await screen.findByText("VTI is already in this category.")).toBeInTheDocument();
+    await user.clear(addInput());
+    await user.type(addInput(), "bad symbol!");
+    await user.click(addButton());
+    expect(
+      await screen.findByText("Symbol must be 1-10 letters, digits, dots or dashes."),
+    ).toBeInTheDocument();
+    expect(symbolsShown()).toEqual(["FZROX", "GHOST", "VTI"]);
+    expect(updateCategory).not.toHaveBeenCalled();
+  });
+
+  it("does not send securities that are unchanged", async () => {
+    const { user } = await edit("US Stocks");
+    await save(user);
+    expect(updateCategory).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Name for US Stocks")).toBeNull();
+  });
+
+  it("discards draft changes on Cancel", async () => {
+    const { user } = await edit("US Stocks");
+    await user.click(screen.getByRole("button", { name: "Remove VTI from US Stocks" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Edit US Stocks" }));
+    expect(symbolsShown()).toEqual(["FZROX", "GHOST", "VTI"]);
+    expect(updateCategory).not.toHaveBeenCalled();
+  });
+
+  it("sends a rename and a securities change in one patch", async () => {
+    const { user } = await edit("US Stocks");
+    const name = screen.getByLabelText("Name for US Stocks");
+    await user.clear(name);
+    await user.type(name, "Domestic");
+    await user.click(screen.getByRole("button", { name: "Remove GHOST from US Stocks" }));
+    await save(user);
+    expect(updateCategory).toHaveBeenCalledWith("US Stocks", {
+      name: "Domestic",
+      securities: { FZROX: 0.7, VTI: 1 },
+    });
   });
 });

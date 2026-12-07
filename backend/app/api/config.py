@@ -26,11 +26,14 @@ router = APIRouter(tags=["config"])
 def summarize(cfg: AllocationConfig) -> ConfigSummary:
     """The UI view of a config: categories in order, one weights dict per assigned symbol."""
     excluded = set(cfg.exclusions)
-    assignments = {
+    mapped = {
         symbol: cfg.weights_for(symbol)
         for symbol in (*cfg.direct_mappings, *cfg.fractional_mappings)
-        if symbol not in excluded  # an exclusion wins over a mapping
     }
+    # An exclusion wins over a mapping.  Such mappings (only possible by hand-editing) still
+    # count as holding their categories, so they are reported for the UI to show and remove.
+    assignments = {s: w for s, w in mapped.items() if s not in excluded}
+    ignored = {s: w for s, w in mapped.items() if s in excluded}
     return ConfigSummary(
         categories=[
             CategorySummary(
@@ -40,6 +43,7 @@ def summarize(cfg: AllocationConfig) -> ConfigSummary:
         ],
         assignments=assignments,
         exclusions=cfg.exclusions,
+        ignored_assignments=ignored,
     )
 
 
@@ -65,6 +69,7 @@ def update_category(name: str, body: CategoryUpdate, store: StoreDep) -> ConfigS
             buy_symbol=body.buy_symbol if "buy_symbol" in sent else UNSET,
             target=body.target if "target" in sent else UNSET,
             parent=body.parent if "parent" in sent else UNSET,
+            securities=body.securities,
         )
     )
 

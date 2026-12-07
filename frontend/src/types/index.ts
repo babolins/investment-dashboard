@@ -37,6 +37,9 @@ export interface CategoryInput {
   target: number | null;
 }
 
+/** Partial category update; `securities` (SYMBOL -> this category's share, 0-1) replaces the whole set. */
+export type CategoryPatch = Partial<CategoryInput> & { securities?: Record<string, number> };
+
 export interface CategoryAllocation {
   category: string;
   current_value: number;
@@ -87,6 +90,11 @@ export interface ConfigSummary {
   /** SYMBOL -> {category: weight 0-1}; direct mappings appear as {category: 1}. */
   assignments: Record<string, Record<string, number>>;
   exclusions: string[];
+  /**
+   * Mappings of excluded symbols (only possible by hand-editing config.yaml). The exclusion wins,
+   * so they have no effect, but they still hold their categories until removed.
+   */
+  ignored_assignments: Record<string, Record<string, number>>;
 }
 
 /** Body of an assignment change: split across categories, or exclude from allocation. */

@@ -21,6 +21,13 @@ export function validateSymbol(symbol: string): string | null {
     : "Buy symbol must be 1-10 letters, digits, dots or dashes.";
 }
 
+/** A security symbol to assign to a category (required, same format as a buy symbol). */
+export function validateSecurity(symbol: string): string | null {
+  return /^[A-Z0-9.-]{1,10}$/.test(symbol)
+    ? null
+    : "Symbol must be 1-10 letters, digits, dots or dashes.";
+}
+
 export function validateTarget(target: number | null): string | null {
   return target === null || (target >= 0 && target <= 100)
     ? null

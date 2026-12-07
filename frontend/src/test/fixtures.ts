@@ -118,6 +118,7 @@ export const config: ConfigSummary = {
     FZROX: { "US Stocks": 0.7, International: 0.3 },
   },
   exclusions: ["SPAXX"],
+  ignored_assignments: {},
 };
 
 // Stocks 60% of the portfolio, split US 70 / International 30; Bonds 40% at top level.
@@ -131,6 +132,7 @@ export const nestedConfig: ConfigSummary = {
   ],
   assignments: config.assignments,
   exclusions: ["SPAXX"],
+  ignored_assignments: {},
 };
 
 // Post-trade allocation (new total 11,000): US Stocks 54.5%, International 30.0%, Bonds 15.4%.

@@ -1155,3 +1155,184 @@ def test_unwritable_target_raises_config_write_error(tmp_path: Path):
     with pytest.raises(ConfigWriteError, match="Could not save config"):
         store.create_category("Gold", "GLD", None)
     assert source.read_text() == COMMENTED_V2
+
+
+# ---------------------------------------------------------------------------
+# update_category(securities=...)
+# ---------------------------------------------------------------------------
+
+SPLITS_V2 = """\
+version: "2"
+categories:
+  US Stocks:
+    color: "#2a78d6"
+  International:
+    color: "#eb6834"
+  Bonds:
+    color: "#1baf7a"
+direct_mappings:
+  VTI: US Stocks
+  BND: Bonds
+fractional_mappings:
+  XT: {US Stocks: 0.6, International: 0.4}
+  TRI: {US Stocks: 0.5, International: 0.3, Bonds: 0.2}
+exclusions:
+  - SPAXX
+"""
+
+
+def test_securities_remove_direct_symbol_makes_it_unassigned(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("Bonds", securities={})
+    assert "BND" not in result.direct_mappings
+    assert "BND" not in result.fractional_mappings
+    assert "BND" not in result.exclusions
+
+
+def test_securities_remove_from_two_way_split_becomes_direct(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("International", securities={"TRI": 0.3})
+    assert result.direct_mappings["XT"] == "US Stocks"
+    assert "XT" not in result.fractional_mappings
+
+
+def test_securities_remove_from_three_way_split_renormalises(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("Bonds", securities={"BND": 1})
+    weights = result.fractional_mappings["TRI"]
+    assert set(weights) == {"US Stocks", "International"}
+    assert weights["US Stocks"] == pytest.approx(0.5 / 0.8)
+    assert weights["International"] == pytest.approx(0.3 / 0.8)
+
+
+def test_securities_change_share_scales_others_proportionally(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("US Stocks", securities={"VTI": 1, "XT": 0.6, "TRI": 0.2})
+    weights = result.fractional_mappings["TRI"]
+    assert weights["US Stocks"] == pytest.approx(0.2)
+    assert weights["International"] == pytest.approx(0.8 * 0.3 / 0.5)
+    assert weights["Bonds"] == pytest.approx(0.8 * 0.2 / 0.5)
+    assert result.fractional_mappings["XT"]["US Stocks"] == pytest.approx(0.6)
+
+
+def test_securities_share_one_collapses_split_to_direct(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("US Stocks", securities={"VTI": 1, "XT": 1, "TRI": 0.5})
+    assert result.direct_mappings["XT"] == "US Stocks"
+    assert "XT" not in result.fractional_mappings
+
+
+def test_securities_add_unassigned_symbol(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("Bonds", securities={"bnd": 1, " voo ": 1, "TRI": 0.2})
+    assert result.direct_mappings["VOO"] == "Bonds"
+
+
+def test_securities_add_excluded_symbol_clears_exclusion(tmp_path: Path):
+    store, path = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("Bonds", securities={"BND": 1, "SPAXX": 1, "TRI": 0.2})
+    assert result.direct_mappings["SPAXX"] == "Bonds"
+    assert "SPAXX" not in result.exclusions
+    assert "SPAXX" not in path.read_text().split("exclusions:")[1]
+
+
+def test_securities_dropping_an_excluded_symbol_keeps_it_excluded(tmp_path: Path):
+    # Hand-edited: SPAXX is both excluded and mapped. The exclusion wins, so the summary hides
+    # the mapping; dropping it from the category must keep the exclusion, not re-include it.
+    text = SPLITS_V2.replace("  BND: Bonds\n", "  BND: Bonds\n  SPAXX: Bonds\n")
+    store, _ = make_store(tmp_path, text)
+    result = store.update_category("Bonds", securities={"BND": 1, "TRI": 0.2})
+    assert "SPAXX" in result.exclusions
+    assert "SPAXX" not in result.direct_mappings
+
+
+def test_securities_dropping_an_excluded_split_symbol_removes_only_this_category(tmp_path: Path):
+    text = SPLITS_V2.replace("  TRI: {", "  SPAXX: {Bonds: 0.5, US Stocks: 0.5}\n  TRI: {")
+    store, _ = make_store(tmp_path, text)
+    result = store.update_category("Bonds", securities={"BND": 1, "TRI": 0.2})
+    assert "SPAXX" in result.exclusions
+    assert result.direct_mappings["SPAXX"] == "US Stocks"
+    assert "SPAXX" not in result.fractional_mappings
+
+
+def test_securities_keeping_an_excluded_mapped_symbol_leaves_it_alone(tmp_path: Path):
+    text = SPLITS_V2.replace("  BND: Bonds\n", "  BND: Bonds\n  SPAXX: Bonds\n")
+    store, path = make_store(tmp_path, text)
+    before = path.read_text()
+    store.update_category("Bonds", securities={"BND": 1, "TRI": 0.2, "SPAXX": 1})
+    assert path.read_text() == before
+
+
+def test_securities_add_symbol_assigned_elsewhere_splits_it(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category("Bonds", securities={"BND": 1, "TRI": 0.2, "VTI": 0.25})
+    assert "VTI" not in result.direct_mappings
+    assert result.fractional_mappings["VTI"] == pytest.approx({"Bonds": 0.25, "US Stocks": 0.75})
+
+
+def test_securities_partial_share_without_others_is_error_and_file_unchanged(tmp_path: Path):
+    store, path = make_store(tmp_path, SPLITS_V2)
+    before = path.read_text()
+    with pytest.raises(ConfigError, match=r"'NEW' is only in 'Bonds'.*100%"):
+        store.update_category("Bonds", securities={"BND": 1, "TRI": 0.2, "NEW": 0.5})
+    assert path.read_text() == before
+
+
+def test_securities_empty_then_delete_category(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    with pytest.raises(ConflictError):
+        store.delete_category("Bonds")
+    store.update_category("Bonds", securities={})
+    result = store.delete_category("Bonds")
+    assert "Bonds" not in result.categories
+
+
+def test_securities_with_rename_in_same_call(tmp_path: Path):
+    store, _ = make_store(tmp_path, SPLITS_V2)
+    result = store.update_category(
+        "Bonds", new_name="Fixed Income", securities={"VTI": 0.5, "BND": 1, "TRI": 0.2}
+    )
+    assert result.direct_mappings["BND"] == "Fixed Income"
+    assert result.fractional_mappings["VTI"] == pytest.approx(
+        {"Fixed Income": 0.5, "US Stocks": 0.5}
+    )
+    assert "Bonds" not in result.categories
+
+
+def test_securities_on_parent_category_is_conflict(tmp_path: Path):
+    store, path = make_store(tmp_path, SIMPLE_V2)
+    store.create_category("Treasuries", parent="Bonds")
+    before = path.read_text()
+    with pytest.raises(ConflictError, match="has sub-categories"):
+        store.update_category("Bonds", securities={"BND": 1})
+    assert path.read_text() == before
+    store.update_category("Bonds", securities={})  # empty set on a parent is fine
+
+
+def test_securities_unchanged_symbols_keep_position_and_comments(tmp_path: Path):
+    store, path = make_store(tmp_path, COMMENTED_V2)
+    store.update_category("US Stocks", securities={"VTI": 1, "ITOT": 1, "XT": 0.6})
+    text = path.read_text()
+    assert "VTI: US Stocks       # Vanguard Total Stock Market ETF" in text
+    assert "ITOT: US Stocks      # iShares Core S&P Total US Market ETF" in text
+    assert "# approximate split" in text
+    assert_in_order(text, "# -- US equity --", "VTI:", "ITOT:", "# -- Bonds --", "BND:")
+
+
+def test_securities_duplicate_after_uppercasing_is_error(tmp_path: Path):
+    store, path = make_store(tmp_path, SPLITS_V2)
+    before = path.read_text()
+    with pytest.raises(ConfigError, match="Duplicate"):
+        store.update_category("Bonds", securities={"bnd": 1, "BND": 1})
+    with pytest.raises(ConfigError, match="empty"):
+        store.update_category("Bonds", securities={"  ": 1})
+    assert path.read_text() == before
+
+
+def test_securities_handles_lower_case_keys_in_hand_edited_file(tmp_path: Path):
+    text = SPLITS_V2.replace("  BND: Bonds", "  bnd: Bonds").replace("XT:", "xt:")
+    store, _ = make_store(tmp_path, text)
+    result = store.update_category("International", securities={})
+    assert result.direct_mappings["XT"] == "US Stocks"
+    result = store.update_category("Bonds", securities={})
+    assert "BND" not in result.direct_mappings
