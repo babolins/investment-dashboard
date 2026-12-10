@@ -77,7 +77,7 @@ Run the [checks](#checks) below. CI runs the same ones.
 
 ### Dev container (optional)
 
-The repo includes a VS Code [dev container](.devcontainer/) that ships uv, Python 3.12 and Node 24, and installs both sets of dependencies when the container is created. In VS Code, run **Dev Containers: Reopen in Container**, then go straight to step 3. The container is set up as a sandbox for Claude Code: outbound network is limited to an allowlist and pushing to GitHub is blocked, so push from your host.
+The repo includes a VS Code [dev container](.devcontainer/) that ships uv, Python 3.12 and Node 24, and installs both sets of dependencies when the container is created. In VS Code, run **Dev Containers: Reopen in Container**, then go straight to step 3. The container is set up as a sandbox for Claude Code and Google Antigravity: outbound network is limited to an allowlist and pushing to GitHub is blocked, so push from your host.
 
 ## Development
 
