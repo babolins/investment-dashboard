@@ -1,5 +1,5 @@
 // Dev container for the investment dashboard (FastAPI + Svelte/Vite),
-// with Claude Code running inside a locked-down sandbox.
+// with Claude Code and Google Antigravity running inside a locked-down sandbox.
 {
   "name": "investment-dashboard",
   "build": { "dockerfile": "Dockerfile" },
@@ -32,8 +32,9 @@
     "source=${localWorkspaceFolderBasename}-venv,target=${containerWorkspaceFolder}/backend/.venv,type=volume",
     "source=${localWorkspaceFolderBasename}-node_modules,target=${containerWorkspaceFolder}/frontend/node_modules,type=volume",
 
-    // Claude Code login + settings survive rebuilds without touching your real home folder.
-    "source=claude-config-${devcontainerId},target=/home/vscode/.claude,type=volume"
+    // Claude Code and Google Antigravity login + settings survive rebuilds without touching your real home folder.
+    "source=claude-config-${devcontainerId},target=/home/vscode/.claude,type=volume",
+    "source=gemini-config-${devcontainerId},target=/home/vscode/.gemini,type=volume"
   ],
 
   "containerEnv": {
@@ -69,7 +70,8 @@
         "ms-python.python",
         "charliermarsh.ruff",
         "dbaeumer.vscode-eslint",
-        "anthropic.claude-code"
+        "anthropic.claude-code",
+        "Google.google-antigravity"
       ],
       "settings": {
         "python.defaultInterpreterPath": "${containerWorkspaceFolder}/backend/.venv/bin/python",
